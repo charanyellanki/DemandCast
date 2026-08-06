@@ -1,0 +1,493 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>DemandCast — GCP-native retail demand forecasting</title>
+<meta name="description" content="A GCP-native retail demand-forecasting system with a residual-based anomaly layer, benchmarked on the M5 (Walmart) dataset with a rolling-origin backtest." />
+<style>
+  :root {
+    color-scheme: dark;
+    --plane:      #0d0d0d;
+    --surface:    #1a1a19;
+    --text-1:     #ffffff;
+    --text-2:     #c3c2b7;
+    --muted:      #898781;
+    --grid:       #2c2c2a;
+    --axis:       #383835;
+    --border:     rgba(255,255,255,0.10);
+    --actual:     #3987e5;  /* blue  */
+    --forecast:   #d95926;  /* orange */
+    --band:       rgba(217,89,38,0.16);
+    --anomaly:    #d03b3b;  /* critical */
+    --good:       #0ca30c;
+    --radius: 14px;
+    --maxw: 1080px;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --plane:    #f9f9f7;
+      --surface:  #fcfcfb;
+      --text-1:   #0b0b0b;
+      --text-2:   #52514e;
+      --muted:    #898781;
+      --grid:     #e1e0d9;
+      --axis:     #c3c2b7;
+      --border:   rgba(11,11,11,0.10);
+      --actual:   #2a78d6;
+      --forecast: #eb6834;
+      --band:     rgba(235,104,52,0.14);
+      --anomaly:  #d03b3b;
+      --good:     #006300;
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body {
+    margin: 0;
+    background: var(--plane);
+    color: var(--text-1);
+    line-height: 1.55;
+    -webkit-font-smoothing: antialiased;
+  }
+  a { color: inherit; }
+  .wrap { max-width: var(--maxw); margin: 0 auto; padding: 0 24px; }
+
+  /* ---- header ---- */
+  header { border-bottom: 1px solid var(--border); }
+  .nav {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 18px 24px; max-width: var(--maxw); margin: 0 auto;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; letter-spacing: -0.01em; }
+  .dot { width: 11px; height: 11px; border-radius: 3px; background: var(--forecast); box-shadow: 0 0 0 4px rgba(217,89,38,0.18); }
+  .nav-links { display: flex; gap: 22px; font-size: 14px; color: var(--text-2); }
+  .nav-links a { text-decoration: none; }
+  .nav-links a:hover { color: var(--text-1); }
+
+  /* ---- hero ---- */
+  .hero { padding: 72px 0 40px; }
+  .eyebrow {
+    display: inline-block; font-size: 12.5px; letter-spacing: 0.08em; text-transform: uppercase;
+    color: var(--forecast); font-weight: 650; margin-bottom: 18px;
+  }
+  h1 { font-size: clamp(34px, 6vw, 56px); line-height: 1.05; letter-spacing: -0.025em; margin: 0 0 20px; max-width: 15ch; }
+  .lede { font-size: clamp(16px, 2.2vw, 20px); color: var(--text-2); max-width: 62ch; margin: 0 0 28px; }
+  .cta { display: flex; gap: 12px; flex-wrap: wrap; }
+  .btn {
+    display: inline-flex; align-items: center; gap: 8px; text-decoration: none;
+    padding: 11px 18px; border-radius: 10px; font-size: 14.5px; font-weight: 600;
+    border: 1px solid var(--border);
+  }
+  .btn-primary { background: var(--text-1); color: var(--plane); border-color: var(--text-1); }
+  .btn-ghost { color: var(--text-1); background: transparent; }
+  .btn-ghost:hover { border-color: var(--text-2); }
+
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 32px; }
+  .badge {
+    font-size: 12.5px; color: var(--text-2); border: 1px solid var(--border);
+    padding: 5px 11px; border-radius: 999px; background: var(--surface);
+  }
+
+  /* ---- sections ---- */
+  section { padding: 40px 0; }
+  .section-label { font-size: 12.5px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 650; margin: 0 0 6px; }
+  h2 { font-size: clamp(22px, 3.4vw, 30px); letter-spacing: -0.02em; margin: 0 0 8px; }
+  .sub { color: var(--text-2); max-width: 68ch; margin: 0 0 24px; }
+
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius); padding: 22px;
+  }
+
+  /* ---- chart ---- */
+  .chart-card { padding: 22px 22px 12px; }
+  .chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; flex-wrap: wrap; margin-bottom: 4px; }
+  .chart-title { font-size: 15px; font-weight: 650; }
+  .legend { display: flex; gap: 16px; font-size: 13px; color: var(--text-2); flex-wrap: wrap; }
+  .legend .key { display: inline-flex; align-items: center; gap: 7px; }
+  .swatch { width: 14px; height: 3px; border-radius: 2px; display: inline-block; }
+  .swatch.dash { background: linear-gradient(90deg, var(--forecast) 0 5px, transparent 5px 9px, var(--forecast) 9px 14px); height: 3px; }
+  .swatch.line { background: var(--actual); }
+  .swatch.dot { width: 10px; height: 10px; border-radius: 50%; background: transparent; border: 2px solid var(--anomaly); }
+  .swatch.band { width: 14px; height: 10px; border-radius: 3px; background: var(--band); }
+  figure.chart { margin: 8px 0 0; position: relative; }
+  svg.plot { width: 100%; height: auto; display: block; overflow: visible; }
+  .tick { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .axis-title { fill: var(--muted); font-size: 11px; }
+  .grid line { stroke: var(--grid); stroke-width: 1; }
+  .baseline { stroke: var(--axis); stroke-width: 1; }
+  .caption { font-size: 12.5px; color: var(--muted); margin: 10px 2px 6px; }
+  .caption strong { color: var(--text-2); font-weight: 600; }
+
+  .tooltip {
+    position: absolute; pointer-events: none; opacity: 0; transform: translate(-50%, -110%);
+    background: var(--plane); border: 1px solid var(--border); border-radius: 9px;
+    padding: 8px 10px; font-size: 12px; color: var(--text-1); white-space: nowrap;
+    box-shadow: 0 6px 24px rgba(0,0,0,0.25); transition: opacity .08s; z-index: 5;
+  }
+  .tooltip .tt-date { color: var(--muted); margin-bottom: 4px; font-size: 11px; }
+  .tooltip .tt-row { display: flex; align-items: center; gap: 7px; }
+  .tooltip .tt-row b { font-variant-numeric: tabular-nums; margin-left: auto; padding-left: 14px; }
+  .tt-sw { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  .tt-flag { color: var(--anomaly); font-weight: 650; margin-top: 5px; }
+
+  /* ---- grids of cards ---- */
+  .grid3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+  .grid2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; }
+  @media (max-width: 760px) { .grid3, .grid2 { grid-template-columns: 1fr; } }
+
+  .metric .m-val { font-size: 34px; font-weight: 680; letter-spacing: -0.02em; }
+  .metric .m-val.pending { color: var(--muted); }
+  .metric .m-name { font-size: 13.5px; color: var(--text-2); margin-top: 2px; }
+  .metric .m-note { font-size: 12px; color: var(--muted); margin-top: 10px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600;
+    color: var(--forecast); border: 1px solid var(--border); border-radius: 999px; padding: 3px 9px;
+  }
+
+  .step h3 { font-size: 15px; margin: 0 0 6px; }
+  .step p { font-size: 14px; color: var(--text-2); margin: 0; }
+  .step .n { font-size: 12px; color: var(--muted); font-weight: 650; letter-spacing: 0.05em; }
+
+  table.models { width: 100%; border-collapse: collapse; font-size: 14px; }
+  table.models th, table.models td { text-align: left; padding: 12px 14px; border-bottom: 1px solid var(--border); }
+  table.models th { color: var(--muted); font-weight: 600; font-size: 12.5px; letter-spacing: 0.03em; text-transform: uppercase; }
+  table.models td.role { color: var(--text-2); }
+  table.models tbody tr:last-child td { border-bottom: none; }
+  .tag { font-size: 11.5px; color: var(--text-2); border: 1px solid var(--border); border-radius: 6px; padding: 2px 8px; }
+
+  footer { border-top: 1px solid var(--border); padding: 32px 0 48px; margin-top: 24px; color: var(--muted); font-size: 13px; }
+  footer .wrap { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+  footer a { color: var(--text-2); text-decoration: none; }
+  footer a:hover { color: var(--text-1); }
+</style>
+</head>
+<body>
+
+<header>
+  <nav class="nav">
+    <div class="brand"><span class="dot"></span> DemandCast</div>
+    <div class="nav-links">
+      <a href="#demo">Demo</a>
+      <a href="#how">How it works</a>
+      <a href="#eval">Evaluation</a>
+      <a href="#models">Models</a>
+      <a href="REPLACE_WITH_GITHUB_URL">Code</a>
+    </div>
+  </nav>
+</header>
+
+<main class="wrap">
+
+  <section class="hero">
+    <span class="eyebrow">GCP-native · Demand forecasting + anomaly detection</span>
+    <h1>Forecasting retail demand, with the anomalies flagged.</h1>
+    <p class="lede">
+      DemandCast forecasts daily unit demand per item–store with calibrated prediction
+      intervals, benchmarks three model families on a proper rolling-origin backtest,
+      and flags outliers on forecast residuals — demand spikes, price-driven jumps, and
+      supply drops. Built on BigQuery, served from Cloud Run.
+    </p>
+    <div class="cta">
+      <a class="btn btn-primary" href="REPLACE_WITH_GITHUB_URL">View source →</a>
+      <a class="btn btn-ghost" href="#how">How it works</a>
+    </div>
+    <div class="badges">
+      <span class="badge">BigQuery</span>
+      <span class="badge">SQL feature engineering</span>
+      <span class="badge">Prophet</span>
+      <span class="badge">LightGBM</span>
+      <span class="badge">TensorFlow</span>
+      <span class="badge">FastAPI</span>
+      <span class="badge">Cloud Run</span>
+      <span class="badge">M5 · Walmart</span>
+    </div>
+  </section>
+
+  <!-- ================= DEMO CHART ================= -->
+  <section id="demo">
+    <p class="section-label">Live interface</p>
+    <h2>Forecast vs. actual, with flagged anomalies</h2>
+    <p class="sub">
+      The dashboard overlays actuals against the forecast and its 80% prediction interval,
+      and marks points where the residual crosses the anomaly threshold. Hover the plot to
+      inspect any day.
+    </p>
+
+    <div class="card chart-card">
+      <div class="chart-head">
+        <div class="chart-title">FOODS_3_090 · Store CA_3 — daily units</div>
+        <div class="legend">
+          <span class="key"><span class="swatch line"></span> Actual</span>
+          <span class="key"><span class="swatch dash"></span> Forecast (p50)</span>
+          <span class="key"><span class="swatch band"></span> 80% interval</span>
+          <span class="key"><span class="swatch dot"></span> Anomaly</span>
+        </div>
+      </div>
+      <figure class="chart">
+        <svg class="plot" id="plot" viewBox="0 0 900 340" role="img"
+             aria-label="Line chart of actual daily units versus forecast with an 80 percent prediction interval band and flagged anomalies. Illustrative sample data.">
+        </svg>
+        <div class="tooltip" id="tooltip"></div>
+      </figure>
+      <p class="caption">
+        <strong>Illustrative sample data</strong> — shown to demonstrate the interface, not model output.
+        Real forecasts and anomaly flags replace this once the backtest runs. No metric on this page is fabricated.
+      </p>
+    </div>
+  </section>
+
+  <!-- ================= EVALUATION ================= -->
+  <section id="eval">
+    <p class="section-label">Evaluation</p>
+    <h2>Every number comes from a real backtest</h2>
+    <p class="sub">
+      Models are scored on a rolling-origin backtest at a 28-day horizon — not a single split.
+      These cards wire in from the results table the harness writes on each run; they read
+      <em>“awaiting run”</em> until the first real backtest completes.
+    </p>
+    <div class="grid3">
+      <div class="card metric">
+        <div class="m-val pending">—</div>
+        <div class="m-name">WMAPE <span class="tag">primary</span></div>
+        <div class="m-note">Weighted MAPE across all series and folds.</div>
+      </div>
+      <div class="card metric">
+        <div class="m-val pending">—</div>
+        <div class="m-name">RMSE</div>
+        <div class="m-note">Root mean squared error on held-out windows.</div>
+      </div>
+      <div class="card metric">
+        <div class="m-val pending">—</div>
+        <div class="m-name">PI coverage @ 80%</div>
+        <div class="m-note">Share of actuals inside the p10–p90 band. Target ≈ 0.80.</div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= HOW IT WORKS ================= -->
+  <section id="how">
+    <p class="section-label">Pipeline</p>
+    <h2>From raw M5 to a served forecast</h2>
+    <p class="sub">Each stage is reproducible from committed code and configs — SQL does the data work, Python does the modeling.</p>
+    <div class="grid3">
+      <div class="card step">
+        <div class="n">01 · INGEST</div>
+        <h3>M5 → BigQuery</h3>
+        <p>Walmart sales, calendar, and prices loaded and melted from wide to long in BigQuery.</p>
+      </div>
+      <div class="card step">
+        <div class="n">02 · FEATURES</div>
+        <h3>SQL feature engineering</h3>
+        <p>Calendar effects, lags, rolling stats, and price-change / SNAP flags — all as versioned SQL.</p>
+      </div>
+      <div class="card step">
+        <div class="n">03 · BACKTEST</div>
+        <h3>Rolling-origin harness</h3>
+        <p>Every model runs the same leakage-safe backtest; WMAPE, RMSE, and coverage per fold.</p>
+      </div>
+      <div class="card step">
+        <div class="n">04 · ANOMALY</div>
+        <h3>Residual outliers</h3>
+        <p>Flags demand spikes, price-driven jumps, and supply drops on the winning model's residuals.</p>
+      </div>
+      <div class="card step">
+        <div class="n">05 · SERVE</div>
+        <h3>FastAPI on Cloud Run</h3>
+        <p><code>/forecast</code> and <code>/anomalies</code> endpoints return forecasts with intervals.</p>
+      </div>
+      <div class="card step">
+        <div class="n">06 · DASHBOARD</div>
+        <h3>This view</h3>
+        <p>Forecast vs. actual and flagged anomalies for any series, backed by the served API.</p>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= MODELS ================= -->
+  <section id="models">
+    <p class="section-label">Benchmark</p>
+    <h2>Three model families, one harness</h2>
+    <p class="sub">The winner is chosen by aggregate WMAPE across folds, with interval coverage as a guardrail — decided by the numbers, filled in after the run.</p>
+    <div class="card" style="padding:6px 6px;">
+      <table class="models">
+        <thead>
+          <tr><th>Model</th><th>Role</th><th>Intervals</th><th>WMAPE</th><th>Winner</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Prophet</td><td class="role">Baseline</td><td>Native</td><td class="pending">—</td><td>—</td></tr>
+          <tr><td>LightGBM</td><td class="role">Feature-based (global)</td><td>Quantile regression</td><td class="pending">—</td><td>—</td></tr>
+          <tr><td>TensorFlow (seq2seq LSTM)</td><td class="role">Temporal</td><td>Quantile heads</td><td class="pending">—</td><td>—</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+</main>
+
+<footer>
+  <div class="wrap">
+    <div>DemandCast — portfolio project · M5 Forecasting (Walmart) dataset</div>
+    <div>
+      <a href="REPLACE_WITH_GITHUB_URL">GitHub</a> &nbsp;·&nbsp;
+      <a href="REPLACE_WITH_YOUR_URL">Author</a>
+    </div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  // ---- deterministic sample series (illustrative only) ----
+  // Seeded LCG so the picture is stable across loads / screenshots.
+  let seed = 20260806;
+  function rand() { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed / 0x7fffffff; }
+
+  const N = 56;
+  const DOW = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"];
+  const data = [];
+  for (let i = 0; i < N; i++) {
+    const dow = i % 7;                       // 0 = Sun
+    const weekly = (dow === 0 || dow === 6) ? 1.35 : (dow === 5 ? 1.15 : 1.0);
+    const trend = 40 + i * 0.35;
+    const base = trend * weekly;
+    const forecast = base;                    // "model" central estimate
+    const noise = (rand() - 0.5) * 8;
+    let actual = base + noise;
+    let anomaly = null;
+    if (i === 22) { actual = base + 46; anomaly = "Demand spike (promo)"; }
+    if (i === 38) { actual = base - 34; anomaly = "Supply drop"; }
+    const halfBand = 11 + trend * 0.06;       // 80% PI half-width
+    data.push({
+      i, dow: DOW[dow],
+      actual: Math.max(0, actual),
+      forecast,
+      lo: forecast - halfBand,
+      hi: forecast + halfBand,
+      anomaly
+    });
+  }
+
+  // ---- geometry ----
+  const W = 900, H = 340;
+  const m = { top: 16, right: 16, bottom: 34, left: 40 };
+  const iw = W - m.left - m.right, ih = H - m.top - m.bottom;
+  const yMax = Math.max(...data.map(d => Math.max(d.hi, d.actual))) * 1.08;
+  const yMin = 0;
+  const x = i => m.left + (i / (N - 1)) * iw;
+  const y = v => m.top + ih - ((v - yMin) / (yMax - yMin)) * ih;
+
+  const svg = document.getElementById("plot");
+  const NS = "http://www.w3.org/2000/svg";
+  const el = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
+  const path = pts => pts.map((p, i) => (i ? "L" : "M") + p[0].toFixed(1) + " " + p[1].toFixed(1)).join(" ");
+
+  // gridlines + y ticks
+  const g = el("g", { class: "grid" });
+  const ticks = 4;
+  for (let t = 0; t <= ticks; t++) {
+    const v = (yMax / ticks) * t;
+    const yy = y(v);
+    g.appendChild(el("line", { x1: m.left, x2: W - m.right, y1: yy, y2: yy }));
+    const lab = el("text", { class: "tick", x: m.left - 8, y: yy + 4, "text-anchor": "end" });
+    lab.textContent = Math.round(v);
+    svg.appendChild(lab);
+  }
+  svg.appendChild(g);
+
+  // x ticks (weekly)
+  for (let i = 0; i < N; i += 7) {
+    const t = el("text", { class: "tick", x: x(i), y: H - 12, "text-anchor": "middle" });
+    t.textContent = "d" + i;
+    svg.appendChild(t);
+  }
+  svg.appendChild(el("text", { class: "axis-title", x: m.left, y: H - 12, "text-anchor": "start", opacity: 0 }));
+
+  // baseline
+  svg.appendChild(el("line", { class: "baseline", x1: m.left, x2: W - m.right, y1: y(0), y2: y(0) }));
+
+  // 80% interval band
+  const bandTop = data.map(d => [x(d.i), y(d.hi)]);
+  const bandBot = data.map(d => [x(d.i), y(d.lo)]).reverse();
+  svg.appendChild(el("path", {
+    d: path(bandTop.concat(bandBot)) + " Z",
+    fill: "var(--band)", stroke: "none"
+  }));
+
+  // forecast (dashed)
+  svg.appendChild(el("path", {
+    d: path(data.map(d => [x(d.i), y(d.forecast)])),
+    fill: "none", stroke: "var(--forecast)", "stroke-width": 2,
+    "stroke-dasharray": "5 4", "stroke-linecap": "round", "stroke-linejoin": "round"
+  }));
+
+  // actual (solid)
+  svg.appendChild(el("path", {
+    d: path(data.map(d => [x(d.i), y(d.actual)])),
+    fill: "none", stroke: "var(--actual)", "stroke-width": 2,
+    "stroke-linecap": "round", "stroke-linejoin": "round"
+  }));
+
+  // anomaly markers + direct labels
+  data.filter(d => d.anomaly).forEach(d => {
+    svg.appendChild(el("circle", {
+      cx: x(d.i), cy: y(d.actual), r: 6,
+      fill: "var(--surface)", stroke: "var(--anomaly)", "stroke-width": 2.5
+    }));
+    const above = d.actual > d.forecast;
+    const ly = above ? y(d.actual) - 14 : y(d.actual) + 22;
+    const t = el("text", {
+      x: x(d.i), y: ly, "text-anchor": "middle",
+      fill: "var(--anomaly)", "font-size": 11.5, "font-weight": 650
+    });
+    t.textContent = d.anomaly;
+    svg.appendChild(t);
+  });
+
+  // ---- hover layer ----
+  const tooltip = document.getElementById("tooltip");
+  const crosshair = el("line", { stroke: "var(--muted)", "stroke-width": 1, "stroke-dasharray": "3 3", opacity: 0 });
+  svg.appendChild(crosshair);
+  const focusA = el("circle", { r: 4, fill: "var(--actual)", stroke: "var(--surface)", "stroke-width": 2, opacity: 0 });
+  const focusF = el("circle", { r: 4, fill: "var(--forecast)", stroke: "var(--surface)", "stroke-width": 2, opacity: 0 });
+  svg.appendChild(focusA); svg.appendChild(focusF);
+
+  const overlay = el("rect", { x: m.left, y: m.top, width: iw, height: ih, fill: "transparent", style: "cursor: crosshair" });
+  svg.appendChild(overlay);
+
+  function fmt(v) { return Math.round(v); }
+  overlay.addEventListener("mousemove", ev => {
+    const rect = svg.getBoundingClientRect();
+    const px = (ev.clientX - rect.left) / rect.width * W;
+    let i = Math.round((px - m.left) / iw * (N - 1));
+    i = Math.max(0, Math.min(N - 1, i));
+    const d = data[i];
+    const cx = x(i);
+    crosshair.setAttribute("x1", cx); crosshair.setAttribute("x2", cx);
+    crosshair.setAttribute("y1", m.top); crosshair.setAttribute("y2", m.top + ih);
+    crosshair.setAttribute("opacity", 1);
+    focusA.setAttribute("cx", cx); focusA.setAttribute("cy", y(d.actual)); focusA.setAttribute("opacity", 1);
+    focusF.setAttribute("cx", cx); focusF.setAttribute("cy", y(d.forecast)); focusF.setAttribute("opacity", 1);
+
+    tooltip.style.opacity = 1;
+    tooltip.style.left = (cx / W * rect.width) + "px";
+    tooltip.style.top = (y(Math.max(d.actual, d.hi)) / H * rect.height) + "px";
+    tooltip.innerHTML =
+      '<div class="tt-date">Day ' + d.i + ' · ' + d.dow + '</div>' +
+      '<div class="tt-row"><span class="tt-sw" style="background:var(--actual)"></span> Actual <b>' + fmt(d.actual) + '</b></div>' +
+      '<div class="tt-row"><span class="tt-sw" style="background:var(--forecast)"></span> Forecast <b>' + fmt(d.forecast) + '</b></div>' +
+      '<div class="tt-row"><span class="tt-sw" style="background:var(--band)"></span> 80% PI <b>' + fmt(d.lo) + '–' + fmt(d.hi) + '</b></div>' +
+      (d.anomaly ? '<div class="tt-flag">⚠ ' + d.anomaly + '</div>' : '');
+  });
+  overlay.addEventListener("mouseleave", () => {
+    tooltip.style.opacity = 0;
+    crosshair.setAttribute("opacity", 0);
+    focusA.setAttribute("opacity", 0); focusF.setAttribute("opacity", 0);
+  });
+})();
+</script>
+</body>
+</html>
